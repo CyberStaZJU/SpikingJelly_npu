@@ -226,6 +226,22 @@ MSOPGEN_VERSION="$($MSOPGEN --version 2>&1 | head -1 || printf unavailable)"
   -op AsPyIfBackward \
   -lan cpp
 "$MSOPGEN" gen \
+  -i "$SOURCE/definition/aspy_if_compact_forward.json" \
+  -f aclnn \
+  -c ai_core-ascend910b \
+  -out "$PROJECT" \
+  -m 1 \
+  -op AsPyIfCompactForward \
+  -lan cpp
+"$MSOPGEN" gen \
+  -i "$SOURCE/definition/aspy_if_compact_forward.json" \
+  -f aclnn \
+  -c ai_core-ascend910b \
+  -out "$PROJECT" \
+  -m 1 \
+  -op AsPyIfCompactBackward \
+  -lan cpp
+"$MSOPGEN" gen \
   -i "$SOURCE/definition/aspy_lif_forward.json" \
   -f aclnn \
   -c ai_core-ascend910b \
@@ -240,6 +256,22 @@ MSOPGEN_VERSION="$($MSOPGEN --version 2>&1 | head -1 || printf unavailable)"
   -out "$PROJECT" \
   -m 1 \
   -op AsPyLifBackward \
+  -lan cpp
+"$MSOPGEN" gen \
+  -i "$SOURCE/definition/aspy_lif_compact_forward.json" \
+  -f aclnn \
+  -c ai_core-ascend910b \
+  -out "$PROJECT" \
+  -m 1 \
+  -op AsPyLifCompactForward \
+  -lan cpp
+"$MSOPGEN" gen \
+  -i "$SOURCE/definition/aspy_lif_compact_forward.json" \
+  -f aclnn \
+  -c ai_core-ascend910b \
+  -out "$PROJECT" \
+  -m 1 \
+  -op AsPyLifCompactBackward \
   -lan cpp
 "$MSOPGEN" gen \
   -i "$SOURCE/definition/aspy_klif_forward.json" \
@@ -281,10 +313,18 @@ install -m 0644 "$SOURCE/op_host/as_py_if_forward.cpp" "$PROJECT/op_host/"
 install -m 0644 "$SOURCE/op_host/as_py_if_forward_tiling.h" "$PROJECT/op_host/"
 install -m 0644 "$SOURCE/op_host/as_py_if_backward.cpp" "$PROJECT/op_host/"
 install -m 0644 "$SOURCE/op_host/as_py_if_backward_tiling.h" "$PROJECT/op_host/"
+install -m 0644 "$SOURCE/op_host/as_py_if_compact_forward.cpp" "$PROJECT/op_host/"
+install -m 0644 "$SOURCE/op_host/as_py_if_compact_forward_tiling.h" "$PROJECT/op_host/"
+install -m 0644 "$SOURCE/op_host/as_py_if_compact_backward.cpp" "$PROJECT/op_host/"
+install -m 0644 "$SOURCE/op_host/as_py_if_compact_backward_tiling.h" "$PROJECT/op_host/"
 install -m 0644 "$SOURCE/op_host/as_py_lif_forward.cpp" "$PROJECT/op_host/"
 install -m 0644 "$SOURCE/op_host/as_py_lif_forward_tiling.h" "$PROJECT/op_host/"
 install -m 0644 "$SOURCE/op_host/as_py_lif_backward.cpp" "$PROJECT/op_host/"
 install -m 0644 "$SOURCE/op_host/as_py_lif_backward_tiling.h" "$PROJECT/op_host/"
+install -m 0644 "$SOURCE/op_host/as_py_lif_compact_forward.cpp" "$PROJECT/op_host/"
+install -m 0644 "$SOURCE/op_host/as_py_lif_compact_forward_tiling.h" "$PROJECT/op_host/"
+install -m 0644 "$SOURCE/op_host/as_py_lif_compact_backward.cpp" "$PROJECT/op_host/"
+install -m 0644 "$SOURCE/op_host/as_py_lif_compact_backward_tiling.h" "$PROJECT/op_host/"
 install -m 0644 "$SOURCE/op_host/as_py_klif_forward.cpp" "$PROJECT/op_host/"
 install -m 0644 "$SOURCE/op_host/as_py_klif_forward_tiling.h" "$PROJECT/op_host/"
 install -m 0644 "$SOURCE/op_host/as_py_klif_backward.cpp" "$PROJECT/op_host/"
@@ -297,8 +337,12 @@ install -m 0644 "$SOURCE/op_kernel/as_py_fed_snn_decay_lif_forward.cpp" "$PROJEC
 install -m 0644 "$SOURCE/op_kernel/as_py_fed_snn_decay_lif_backward.cpp" "$PROJECT/op_kernel/"
 install -m 0644 "$SOURCE/op_kernel/as_py_if_forward.cpp" "$PROJECT/op_kernel/"
 install -m 0644 "$SOURCE/op_kernel/as_py_if_backward.cpp" "$PROJECT/op_kernel/"
+install -m 0644 "$SOURCE/op_kernel/as_py_if_compact_forward.cpp" "$PROJECT/op_kernel/"
+install -m 0644 "$SOURCE/op_kernel/as_py_if_compact_backward.cpp" "$PROJECT/op_kernel/"
 install -m 0644 "$SOURCE/op_kernel/as_py_lif_forward.cpp" "$PROJECT/op_kernel/"
 install -m 0644 "$SOURCE/op_kernel/as_py_lif_backward.cpp" "$PROJECT/op_kernel/"
+install -m 0644 "$SOURCE/op_kernel/as_py_lif_compact_forward.cpp" "$PROJECT/op_kernel/"
+install -m 0644 "$SOURCE/op_kernel/as_py_lif_compact_backward.cpp" "$PROJECT/op_kernel/"
 install -m 0644 "$SOURCE/op_kernel/as_py_klif_forward.cpp" "$PROJECT/op_kernel/"
 install -m 0644 "$SOURCE/op_kernel/as_py_klif_backward.cpp" "$PROJECT/op_kernel/"
 install -m 0644 "$SOURCE/op_kernel/as_py_plif_forward.cpp" "$PROJECT/op_kernel/"
@@ -347,8 +391,12 @@ module = importlib.import_module("_spikingjelly_npu_aspy")
 required = (
     "if_forward",
     "if_backward",
+    "if_forward_compact",
+    "if_backward_compact",
     "lif_forward",
     "lif_backward",
+    "lif_forward_compact",
+    "lif_backward_compact",
     "klif_forward",
     "klif_backward",
     "plif_forward",
