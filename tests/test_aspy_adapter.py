@@ -175,6 +175,41 @@ def test_aspy_if_compact_backward_failure_is_fatal_without_legacy_replay(monkeyp
     assert calls == ["compact_forward", "compact_backward"]
 
 
+def test_aspy_if_compact_rejects_higher_order_without_legacy_replay(monkeypatch):
+    calls = []
+
+    def compact_forward(x_seq, v_init, *attributes):
+        calls.append("compact_forward")
+        return torch.ones_like(x_seq), torch.zeros_like(v_init), torch.zeros_like(x_seq)
+
+    def compact_backward(h_seq, spike_seq, *args):
+        calls.append("compact_backward")
+        return torch.ones_like(h_seq), torch.ones_like(spike_seq[0])
+
+    adapter = install_fake_native(
+        monkeypatch,
+        forward=lambda *args: calls.append("legacy_forward"),
+        backward=lambda *args: calls.append("legacy_backward"),
+        if_forward_compact=compact_forward,
+        if_backward_compact=compact_backward,
+    )
+    x_seq = torch.zeros(2, 1, 1, requires_grad=True)
+    spike_seq, _, _ = adapter.if_multi_step(
+        x_seq,
+        torch.zeros(1, 1),
+        1.0,
+        0.0,
+        False,
+        "atan",
+        2.0,
+        False,
+    )
+
+    with pytest.raises(RuntimeError, match="compact IF supports first-order gradients only"):
+        torch.autograd.grad(spike_seq.sum(), x_seq, create_graph=True)
+    assert calls == ["compact_forward"]
+
+
 def test_aspy_if_store_v_seq_uses_legacy_when_compact_exists(monkeypatch):
     calls = []
 
@@ -339,6 +374,44 @@ def test_aspy_lif_compact_failure_is_fatal_without_legacy_replay(monkeypatch):
             2.5,
             False,
         )
+    assert calls == ["compact_forward"]
+
+
+def test_aspy_lif_compact_rejects_higher_order_without_legacy_replay(monkeypatch):
+    calls = []
+
+    def compact_forward(x_seq, v_init, *attributes):
+        calls.append("compact_forward")
+        return torch.ones_like(x_seq), torch.zeros_like(v_init), torch.zeros_like(x_seq)
+
+    def compact_backward(h_seq, spike_seq, *args):
+        calls.append("compact_backward")
+        return torch.ones_like(h_seq), torch.ones_like(spike_seq[0])
+
+    adapter = install_fake_native(
+        monkeypatch,
+        forward=lambda *args: None,
+        lif_forward=lambda *args: calls.append("legacy_forward"),
+        lif_backward=lambda *args: calls.append("legacy_backward"),
+        lif_forward_compact=compact_forward,
+        lif_backward_compact=compact_backward,
+    )
+    x_seq = torch.zeros(2, 1, 1, requires_grad=True)
+    spike_seq, _, _ = adapter.lif_multi_step(
+        x_seq,
+        torch.zeros(1, 1),
+        1.0,
+        0.0,
+        False,
+        "atan",
+        2.0,
+        False,
+        2.0,
+        True,
+    )
+
+    with pytest.raises(RuntimeError, match="compact LIF supports first-order gradients only"):
+        torch.autograd.grad(spike_seq.sum(), x_seq, create_graph=True)
     assert calls == ["compact_forward"]
 
 

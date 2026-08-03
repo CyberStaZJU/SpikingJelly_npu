@@ -5,15 +5,35 @@
 #include "as_py_lif_compact_forward_tiling.h"
 #include "register/op_def_registry.h"
 
-namespace optiling {
 namespace {
 constexpr uint32_t kTileLength = 4096;
+
+bool MatchesTrailingShape(
+    const gert::Shape& sequence_shape,
+    const gert::Shape& state_shape) {
+  if (sequence_shape.GetDimNum() < 2 ||
+      state_shape.GetDimNum() + 1 != sequence_shape.GetDimNum()) {
+    return false;
+  }
+  for (size_t index = 1; index < sequence_shape.GetDimNum(); ++index) {
+    if (sequence_shape.GetDim(index) != state_shape.GetDim(index - 1)) {
+      return false;
+    }
+  }
+  return true;
+}
 }  // namespace
 
+namespace optiling {
 static ge::graphStatus TilingFunc(gert::TilingContext* context) {
-  const gert::StorageShape* x_shape = context->GetInputShape(0);
-  const gert::Shape& shape = x_shape->GetStorageShape();
-  if (shape.GetDimNum() < 2) {
+  const gert::StorageShape* x_storage_shape = context->GetInputShape(0);
+  const gert::StorageShape* v_storage_shape = context->GetInputShape(1);
+  if (x_storage_shape == nullptr || v_storage_shape == nullptr) {
+    return ge::GRAPH_FAILED;
+  }
+  const gert::Shape& shape = x_storage_shape->GetStorageShape();
+  const gert::Shape& v_shape = v_storage_shape->GetStorageShape();
+  if (!MatchesTrailingShape(shape, v_shape)) {
     return ge::GRAPH_FAILED;
   }
 

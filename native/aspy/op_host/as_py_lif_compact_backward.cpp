@@ -5,15 +5,56 @@
 #include "as_py_lif_compact_backward_tiling.h"
 #include "register/op_def_registry.h"
 
-namespace optiling {
 namespace {
 constexpr uint32_t kTileLength = 4096;
+
+bool SameShape(const gert::Shape& lhs, const gert::Shape& rhs) {
+  if (lhs.GetDimNum() != rhs.GetDimNum()) {
+    return false;
+  }
+  for (size_t index = 0; index < lhs.GetDimNum(); ++index) {
+    if (lhs.GetDim(index) != rhs.GetDim(index)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+bool MatchesTrailingShape(
+    const gert::Shape& sequence_shape,
+    const gert::Shape& state_shape) {
+  if (sequence_shape.GetDimNum() < 2 ||
+      state_shape.GetDimNum() + 1 != sequence_shape.GetDimNum()) {
+    return false;
+  }
+  for (size_t index = 1; index < sequence_shape.GetDimNum(); ++index) {
+    if (sequence_shape.GetDim(index) != state_shape.GetDim(index - 1)) {
+      return false;
+    }
+  }
+  return true;
+}
 }  // namespace
 
+namespace optiling {
 static ge::graphStatus TilingFunc(gert::TilingContext* context) {
-  const gert::StorageShape* h_shape = context->GetInputShape(0);
-  const gert::Shape& shape = h_shape->GetStorageShape();
-  if (shape.GetDimNum() < 2) {
+  const gert::StorageShape* h_storage_shape = context->GetInputShape(0);
+  const gert::StorageShape* spike_storage_shape = context->GetInputShape(1);
+  const gert::StorageShape* grad_spike_storage_shape = context->GetInputShape(2);
+  const gert::StorageShape* grad_final_storage_shape = context->GetInputShape(3);
+  if (h_storage_shape == nullptr || spike_storage_shape == nullptr ||
+      grad_spike_storage_shape == nullptr || grad_final_storage_shape == nullptr) {
+    return ge::GRAPH_FAILED;
+  }
+  const gert::Shape& shape = h_storage_shape->GetStorageShape();
+  const gert::Shape& spike_shape = spike_storage_shape->GetStorageShape();
+  const gert::Shape& grad_spike_shape =
+      grad_spike_storage_shape->GetStorageShape();
+  const gert::Shape& grad_final_shape =
+      grad_final_storage_shape->GetStorageShape();
+  if (!SameShape(shape, spike_shape) ||
+      !SameShape(shape, grad_spike_shape) ||
+      !MatchesTrailingShape(shape, grad_final_shape)) {
     return ge::GRAPH_FAILED;
   }
 

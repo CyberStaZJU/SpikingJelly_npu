@@ -105,10 +105,33 @@ def native_route(neuron_name: str) -> AsPyRoute:
     )
 
 
+def _unsupported_scalar_reason(
+    surrogate_function: surrogate.SurrogateFunctionBase,
+    v_threshold: float,
+    v_reset: float | None,
+) -> str | None:
+    if not isinstance(surrogate_function, surrogate.ATan):
+        return "AsPy currently supports only the ATan surrogate"
+    if not surrogate_function.spiking:
+        return "AsPy requires the surrogate to be in spiking mode"
+    if not math.isfinite(v_threshold):
+        return "AsPy requires a finite v_threshold"
+    if v_reset is not None and not math.isfinite(v_reset):
+        return "AsPy requires a finite v_reset"
+    if (
+        not math.isfinite(surrogate_function.alpha)
+        or surrogate_function.alpha <= 0.0
+    ):
+        return "AsPy requires finite positive ATan alpha"
+    return None
+
+
 def _unsupported_reason(
     x_seq: torch.Tensor,
     v_init: torch.Tensor,
     surrogate_function: surrogate.SurrogateFunctionBase,
+    v_threshold: float,
+    v_reset: float | None,
 ) -> str | None:
     if x_seq.device.type != "npu":
         return f"AsPy requires an NPU tensor, got device={x_seq.device.type}"
@@ -131,11 +154,11 @@ def _unsupported_reason(
         format_reason = _require_npu_nd(tensor)
         if format_reason is not None:
             return f"AsPy {name} is not bridge-safe: {format_reason}"
-    if not isinstance(surrogate_function, surrogate.ATan):
-        return "AsPy currently supports only the ATan surrogate"
-    if not surrogate_function.spiking:
-        return "AsPy requires the surrogate to be in spiking mode"
-    return None
+    return _unsupported_scalar_reason(
+        surrogate_function,
+        v_threshold=v_threshold,
+        v_reset=v_reset,
+    )
 
 
 def _unsupported_stateless_reason(
@@ -273,6 +296,13 @@ def _validate_result(result: AsPyIFResult, request: _AsPyIFRequest) -> None:
                 f"AsPy {name} must match input device and dtype; "
                 f"got device={tensor.device}, dtype={tensor.dtype}"
             )
+        if not tensor.is_contiguous() or tensor.storage_offset() != 0:
+            raise ValueError(
+                f"AsPy {name} must be contiguous with storage offset zero"
+            )
+        format_reason = _require_npu_nd(tensor)
+        if format_reason is not None:
+            raise ValueError(f"AsPy {name} is not bridge-safe: {format_reason}")
 
 
 def try_if_multi_step(
@@ -293,7 +323,13 @@ def try_if_multi_step(
     already have executed.
     """
 
-    reason = _unsupported_reason(x_seq, v_init, surrogate_function)
+    reason = _unsupported_reason(
+        x_seq,
+        v_init,
+        surrogate_function,
+        v_threshold=v_threshold,
+        v_reset=v_reset,
+    )
     if reason is not None:
         if strict:
             raise AsPyBackendError(reason)
@@ -353,9 +389,17 @@ def try_lif_multi_step(
 ) -> tuple[AsPyIFResult | None, AsPyRoute]:
     """Run fused fixed-tau LIF or return an observable pre-execution fallback."""
 
-    reason = _unsupported_reason(x_seq, v_init, surrogate_function)
-    if reason is None and (not isinstance(tau, float) or tau <= 1.0):
-        reason = "AsPy LIF requires fixed float tau greater than 1"
+    reason = _unsupported_reason(
+        x_seq,
+        v_init,
+        surrogate_function,
+        v_threshold=v_threshold,
+        v_reset=v_reset,
+    )
+    if reason is None and (
+        not isinstance(tau, float) or not math.isfinite(tau) or tau <= 1.0
+    ):
+        reason = "AsPy LIF requires finite fixed float tau greater than 1"
     if reason is not None:
         if strict:
             raise AsPyBackendError(reason)
@@ -419,7 +463,13 @@ def try_plif_multi_step(
 ) -> tuple[AsPyIFResult | None, AsPyRoute]:
     """Run fused learnable-tau PLIF with a dynamic device scalar input."""
 
-    reason = _unsupported_reason(x_seq, v_init, surrogate_function)
+    reason = _unsupported_reason(
+        x_seq,
+        v_init,
+        surrogate_function,
+        v_threshold=v_threshold,
+        v_reset=v_reset,
+    )
     if reason is None and (
         reciprocal_tau.device != x_seq.device
         or reciprocal_tau.dtype != torch.float32
@@ -500,9 +550,17 @@ def try_klif_multi_step(
 ) -> tuple[AsPyIFResult | None, AsPyRoute]:
     """Run fused KLIF with a dynamic scalar ``k`` or pre-execution fallback."""
 
-    reason = _unsupported_reason(x_seq, v_init, surrogate_function)
-    if reason is None and (not isinstance(tau, float) or tau <= 1.0):
-        reason = "AsPy KLIF requires fixed float tau greater than 1"
+    reason = _unsupported_reason(
+        x_seq,
+        v_init,
+        surrogate_function,
+        v_threshold=v_threshold,
+        v_reset=v_reset,
+    )
+    if reason is None and (
+        not isinstance(tau, float) or not math.isfinite(tau) or tau <= 1.0
+    ):
+        reason = "AsPy KLIF requires finite fixed float tau greater than 1"
     if reason is None and (
         k.device != x_seq.device
         or k.dtype != torch.float32
