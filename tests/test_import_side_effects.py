@@ -6,11 +6,12 @@ import sys
 def test_import_does_not_import_torch_npu():
     code = (
         "import sys; import torch; import spikingjelly_npu; "
-        "from spikingjelly_npu.activation_based import neuron; "
+        "from spikingjelly_npu.activation_based import _aspy, neuron; "
         "node = neuron.IFNode(backend='aspy', step_mode='m'); "
         "klif = neuron.KLIFNode(backend='aspy', step_mode='m'); "
         "plif = neuron.ParametricLIFNode(backend='aspy', step_mode='m'); "
         "decay = spikingjelly_npu.fedsnn.DecayLIF(0.5, backend='aspy'); "
+        "assert _aspy.eager_route('aspy', 'not executed').backend == 'torch'; "
         "node(torch.ones(2, 1, 1)); klif(torch.ones(2, 1, 1)); plif(torch.ones(2, 1, 1)); "
         "decay(torch.ones(2, 1, 1)); "
         "assert node.last_backend_route.backend == 'torch'; "
