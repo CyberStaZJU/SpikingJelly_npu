@@ -2,7 +2,7 @@
 set -euo pipefail
 
 REPOSITORY="${SPIKINGJELLY_NPU_REPOSITORY:-CyberStaZJU/SpikingJelly_npu}"
-VERSION="${SPIKINGJELLY_NPU_VERSION:-v0.1.0-alpha.1}"
+VERSION="${SPIKINGJELLY_NPU_VERSION:-v0.2.0}"
 PYTHON_BIN="${PYTHON:-python3}"
 PREFIX="${SPIKINGJELLY_NPU_PREFIX:-${XDG_DATA_HOME:-$HOME/.local/share}/spikingjelly_npu}"
 INSTALL_NATIVE=auto
@@ -131,8 +131,8 @@ fi
 
 command -v curl >/dev/null || { echo "curl is required" >&2; exit 2; }
 BASE_URL="${SPIKINGJELLY_NPU_BASE_URL:-https://github.com/${REPOSITORY}/releases/download/${VERSION}}"
-WHEEL="spikingjelly_npu-0.1.0-py3-none-any.whl"
-BUNDLE="spikingjelly_npu_aspy-0.1.0-cann8.5-torch2.9-torchnpu2.9-cp310-linux_aarch64.tar.gz"
+WHEEL="spikingjelly_npu-0.2.0-py3-none-any.whl"
+BUNDLE="spikingjelly_npu_aspy-0.2.0-cann8.5-torch2.9-torchnpu2.9-cp310-linux_aarch64.tar.gz"
 CHECKSUMS="SHA256SUMS"
 TMP="$(mktemp -d "${TMPDIR:-/tmp}/spikingjelly-npu-install.XXXXXX")"
 trap 'rm -rf "$TMP"' EXIT

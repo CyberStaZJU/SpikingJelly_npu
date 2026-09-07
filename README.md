@@ -6,7 +6,7 @@ A PyTorch-native SNN core for **Ascend NPU / CANN**, with a focused compatibilit
 
 The package contains **no CuPy, CUDA, or Triton dependency**. Ordinary functionality runs on CPU for development and dispatches PyTorch operators to Ascend through torch-npu on the server. The Python wheel is pure Python. GitHub Releases additionally provide a stack-pinned, relocatable AsPy bundle for the qualified CANN 8.5 / torch-npu 2.9 environment; native source builds remain available for development.
 
-> Status: `0.1.0` alpha. Qualified target: Ascend 910B4, CANN 8.5.0, Python 3.10, PyTorch 2.9.0, and torch-npu 2.9.0. Run real NPU tests only on an idle or allocated device.
+> Status: `0.2.0` alpha. Qualified target: Ascend 910B4, CANN 8.5.0, Python 3.10, PyTorch 2.9.0, and torch-npu 2.9.0. Run real NPU tests only on an idle or allocated device.
 
 ## Features
 

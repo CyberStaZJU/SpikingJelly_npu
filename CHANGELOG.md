@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.2.0 - 2026-09-07
+
+- Promoted the accumulated FedSNN, sequence, graph, and precision work since `0.1.0` to a release version. The public surface, semantics, and evidence are unchanged from the `b5c3824` state that was already qualified on Ascend 910B4 / CANN 8.5.0; this release exists so the published version, tag, and native bundle match the code that is actually deployed.
+- Published a relocatable AsPy operator bundle built from commit `b5c3824`, exposing fourteen native symbols across seven ABI-1 groups: `if`, `lif`, `plif`, `klif`, `if_compact`, `lif_compact`, and `fedsnn_decay_lif`. The `v0.1.0-alpha.1` bundle predates the FedSNN decay-LIF and compact symbols and must not be assumed to support them.
+- Recorded the myserver operator library layout under `/home/cyb/FedSNN_state/deps/`, with a pinned `b5c3824` source snapshot, an activation script that wires the source snapshot, the compiled bridge extension, and the installed ACLNN operator package together, and a CANN 9.1 beta path strip that keeps torch-npu 2.9 loadable.
+- Verified on-device that `if_multi_step`, `lif_multi_step`, and `fedsnn_decay_lif` run natively on `npu:0` with finite first-order gradients, using the released source snapshot together with the published bundle.
+
 ## Unreleased
 
 - Added an FP32 semantic-alpha sequence surface: direct PyTorch subclasses for standard RNN/GRU/LSTM (including `PackedSequence` and projected LSTM behavior) and standard multi-head attention/Transformer encoder-decoder APIs with unchanged parameter and state-dict namespaces. Actual FP32 NPU recurrent inputs now use an eager primitive decomposition because the qualified CANN 8.5 fused `DynamicGRUV2` route rejects FP32; all other devices/dtypes delegate upstream immediately. The fallback preserves dense/packed, unbatched/batched, bias, multilayer/bidirectional/dropout, gate/projection/state sorting, first-order gradient, optimizer-update, and parameter-identity semantics, and is an availability path rather than an acceleration, graph, dynamic-shape, FP16, or BF16 claim.

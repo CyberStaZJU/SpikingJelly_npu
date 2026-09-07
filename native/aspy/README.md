@@ -24,7 +24,7 @@ Real fixed-shape NPUGraph capture/replay is qualified for IF, LIF, and PLIF. PLI
 
 ## External build
 
-The native bundle attached to `v0.1.0-alpha.1` predates the FedSNN decay-LIF symbols. For `packed_aspy`, build from a current source checkout until a newer release explicitly lists those symbols in its native manifest.
+The native bundle attached to `v0.1.0-alpha.1` predates the FedSNN decay-LIF symbols. Use `v0.2.0` or later, which ships those symbols in its native manifest, or build from a current source checkout.
 
 Source the verified CANN 8.5 environment and choose a new empty build directory outside the repository:
 
