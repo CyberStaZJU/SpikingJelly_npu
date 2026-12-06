@@ -7,6 +7,7 @@ This directory contains **source only** for the optional Ascend-specific fused b
 The release target is Ascend 910B4 with CANN 8.5.0, Python 3.10, PyTorch 2.9.0, and torch-npu 2.9.0. The native backend provides independent forward/backward ACLNN operators for:
 
 - FP32 time-major stateless FedSNN decay-LIF with exact multiply-then-add charge order, zero initial membrane, detached soft reset, and spike-sequence-only public output;
+- inference-only fused frozen BNTT and FedSNN DecayLIF with precomputed FP32 affine coefficients;
 - FP32 time-major multi-step IF, with independent full-output and compact `store_v_seq=False` capability groups;
 - FP32 time-major multi-step fixed-tau LIF, with a Python float `tau > 1` and independent full-output and compact `store_v_seq=False` capability groups;
 - FP32 time-major multi-step KLIF, with `relu(k * h_pre)`, a dynamic public scalar `k` expanded by the adapter into one readable 32-byte FP32 device block, optional reset scaling by `k`, and a per-neuron native `k` gradient partial reduced by autograd to the scalar parameter;
@@ -24,7 +25,7 @@ Real fixed-shape NPUGraph capture/replay is qualified for IF, LIF, and PLIF. PLI
 
 ## External build
 
-The native bundle attached to `v0.1.0-alpha.1` predates the FedSNN decay-LIF symbols. Use `v0.2.0` or later, which ships those symbols in its native manifest, or build from a current source checkout.
+The native bundle attached to `v0.1.0-alpha.1` predates the FedSNN decay-LIF symbols. Use `v0.2.0` or later, which ships those symbols in its native manifest, or build from a current source checkout. The `v0.2.0` bundle executes BNTT and DecayLIF separately. Fused inference and tuned DecayLIF are available in the current source build.
 
 Source the verified CANN 8.5 environment and choose a new empty build directory outside the repository:
 
@@ -36,9 +37,12 @@ scripts/build_aspy.sh
 source "$SPIKINGJELLY_NPU_ASPY_BUILD_ROOT/activate_aspy.sh"
 ```
 
-The build script preflights Linux aarch64, CPython 3.10, torch/torch-npu 2.9, and a CANN 8.5 toolkit path. Set `PYTHON=/path/to/python3.10` to select the interpreter. It treats `operator_manifest.json` as the operator inventory, generates ACLNN projects with `msopgen`, stages the reviewed fourteen host/tiling/AIV implementations across seven capability groups, targets `ascend910b`, installs custom-op APIs under the external root, and builds `_spikingjelly_npu_aspy` with torch-npu `NpuExtension`. Before reporting success it imports the extension and requires every manifest-declared symbol. External `build-manifest.json` records those verified capabilities, source Git identity and dirty state, and a deterministic source-input digest over each file's path, size, and SHA-256, plus runtime/tool versions, toolkit path, compiler, and target SOC. Under Git, the digest scope is every tracked plus untracked non-ignored file; a source snapshot uses the equivalent filtered source-file scope. No generated file is written into the source repository.
+The build script preflights Linux aarch64, CPython 3.10, torch/torch-npu 2.9, and a CANN 8.5 toolkit path. Set `PYTHON=/path/to/python3.10` to select the interpreter. It treats `operator_manifest.json` as the operator inventory, generates ACLNN projects with `msopgen`, stages fifteen host/tiling/AIV implementations across eight capability groups, targets `ascend910b`, installs custom-op APIs under the external root, and builds `_spikingjelly_npu_aspy` with torch-npu `NpuExtension`. Before reporting success it imports the extension and requires every manifest-declared symbol. External `build-manifest.json` records those verified capabilities, source Git identity and dirty state, and a deterministic source-input digest over each file's path, size, and SHA-256, plus runtime/tool versions, toolkit path, compiler, and target SOC. Under Git, the digest scope is every tracked plus untracked non-ignored file; a source snapshot uses the equivalent filtered source-file scope. No generated file is written into the source repository.
 
 The public adapter is `src/spikingjelly_npu_aspy.py`. The core router imports it lazily only after device, dtype, layout, neuron, surrogate, and autograd qualification. A complete declared `if_compact`/`lif_compact` pair (or complete unversioned inference) is selected only when `store_v_seq=False`; `store_v_seq=True` and bundles without compact support keep using the legacy full-output native pair. Valid versioned metadata is authoritative, so undeclared raw compact symbols are not selected. Unsupported or unavailable requests fall back before native execution when `backend_strict=False`, and raise `AsPyBackendError` when strict. Once native execution begins, failures propagate rather than silently replaying eager code. The stateless FedSNN helper is `spikingjelly_npu.fedsnn.DecayLIF`; it creates no persistent membrane or state-dict entries and exposes its most recent route through `last_backend_route`.
+
+The fused ABI accepts contiguous ND `[T,N,F]` currents and `[T,F]` scale and shift, all FP32. Each feature slice is a multiple of eight values for aligned transfers. The operator starts with a zero membrane for each call and returns the spike sequence. It runs with gradients disabled and is exposed as `DecayLIF.forward_bntt_eval`. See the [operator trials](../../docs/performance.md#bntt-and-decaylif-operator-trials) for measurements.
+
 
 ## Public interfaces
 

@@ -227,9 +227,13 @@ def load_manifest(path: Path = DEFAULT_MANIFEST) -> OperatorManifest:
                     ),
                 )
             )
-        if directions != {"forward", "backward"}:
+        inference_only = capability.get("inference_only", False)
+        if type(inference_only) is not bool:
+            raise ManifestError(f"capability {name} inference_only must be a boolean")
+        required_directions = {"forward"} if inference_only else {"forward", "backward"}
+        if directions != required_directions:
             raise ManifestError(
-                f"capability {name} must contain exactly forward and backward operators"
+                f"capability {name} must contain operators {sorted(required_directions)}"
             )
     if not operators:
         raise ManifestError("manifest contains no operators")

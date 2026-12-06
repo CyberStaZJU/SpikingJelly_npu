@@ -4,7 +4,7 @@ import pytest
 import torch
 
 from spikingjelly_npu.activation_based import functional, neuron, surrogate
-from spikingjelly_npu.fedsnn import DecayLIF
+from spikingjelly_npu.fedsnn import BNTT1d, BNTT2d, DecayLIF, bntt_eval_coefficients
 from spikingjelly_npu.npu import StaticGraphRunner, configure_npu, is_npu_available
 
 pytestmark = [pytest.mark.npu, pytest.mark.aspy]
@@ -17,6 +17,72 @@ def require_native_aspy():
         pytest.skip("Ascend NPU unavailable")
     index = int(os.environ.get("ASCEND_DEVICE_ID", "0"))
     return configure_npu(f"npu:{index}")
+
+
+
+@pytest.mark.parametrize("spatial", [(), (3, 3)])
+def test_aspy_grouped_bntt_keeps_independent_statistics_and_gradients(spatial):
+    device = require_native_aspy()
+    norm_type = BNTT2d if spatial else BNTT1d
+    baseline = norm_type(4, 8).to(device)
+    grouped = norm_type(4, 8, packed=True).to(device)
+    grouped.load_state_dict(baseline.state_dict())
+    current = torch.randn(4, 3, 8, *spatial, device=device).requires_grad_()
+    reference = current.detach().clone().requires_grad_()
+    actual = grouped(current)
+    expected = baseline(reference)
+    upstream = torch.randn_like(actual)
+    actual.backward(upstream)
+    expected.backward(upstream)
+    torch.testing.assert_close(actual, expected, rtol=5e-5, atol=3e-5)
+    torch.testing.assert_close(current.grad, reference.grad, rtol=5e-5, atol=3e-5)
+    torch.testing.assert_close(grouped.state_dict(), baseline.state_dict(), rtol=5e-5, atol=3e-5)
+
+
+@pytest.mark.parametrize("batch", [1, 42, 128])
+@pytest.mark.parametrize("dtype", [torch.float32, torch.bfloat16])
+@torch.no_grad()
+def test_aspy_bntt_decay_lif_eval_matches_separate_path(batch, dtype):
+    device = require_native_aspy()
+    from spikingjelly_npu_aspy import supports_fedsnn_bntt_decay_lif_eval
+    torch.manual_seed(37)
+    norm = BNTT1d(4, 4104).eval()
+    for step in norm.layers:
+        step.weight.uniform_(0.8, 1.2)
+        step.bias.uniform_(-0.2, 0.2)
+        step.running_mean.uniform_(-0.2, 0.2)
+        step.running_var.uniform_(0.8, 1.2)
+    norm.to(device)
+    lif = DecayLIF(0.95, backend="aspy", backend_strict=True).eval()
+    current = torch.randn(4, batch, 4104, dtype=dtype, device=device)
+    expected = lif(norm(current.float()).contiguous())
+    scale, shift = bntt_eval_coefficients(norm)
+    actual = lif.forward_bntt_eval(current, scale, shift)
+    region = (
+        "fedsnn_bntt_decay_lif_eval"
+        if supports_fedsnn_bntt_decay_lif_eval
+        else "fedsnn_decay_lif"
+    )
+    assert lif.last_backend_route.native_region == region
+    torch.testing.assert_close(actual, expected, rtol=0, atol=0)
+
+
+@torch.no_grad()
+def test_aspy_bntt_decay_lif_eval_rejects_invalid_bridge_inputs():
+    from spikingjelly_npu._native import load_aspy_native
+
+    device = require_native_aspy()
+    fused = getattr(load_aspy_native(), "fedsnn_bntt_decay_lif_eval", None)
+    if fused is None:
+        pytest.skip("the bundle does not include the fused operator")
+    current = torch.ones(2, 3, 8, device=device)
+    scale = torch.ones(2, 8, device=device)
+    with torch.enable_grad(), pytest.raises(RuntimeError, match="requires no_grad"):
+        fused(current, scale, scale, 0.95, 1.0)
+    with pytest.raises(RuntimeError, match="scale and shift must both"):
+        fused(current, scale[:1], scale[:1], 0.95, 1.0)
+    with pytest.raises(RuntimeError, match="must be FP32"):
+        fused(current, scale.bfloat16(), scale, 0.95, 1.0)
 
 
 def npu_format(tensor: torch.Tensor) -> int:

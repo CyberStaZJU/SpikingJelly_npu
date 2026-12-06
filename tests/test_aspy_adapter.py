@@ -90,6 +90,23 @@ def test_aspy_adapter_exposes_native_capability_contract(monkeypatch):
     assert adapter.aspy_capabilities() == payload
 
 
+@pytest.mark.parametrize("has_fused_capability", [False, True])
+def test_bntt_decay_lif_requires_positive_capability(monkeypatch, has_fused_capability):
+    # Reinstall the test adapter with a versioned native capability declaration.
+    older_adapter = install_fake_native(monkeypatch, forward=lambda *args: None)
+    native = older_adapter._native
+    symbol = "fedsnn_bntt_decay_lif_eval"
+    setattr(native, symbol, lambda *args: None)
+    groups = {"if": ["if_forward", "if_backward"]}
+    if has_fused_capability:
+        groups[symbol] = [symbol]
+    native.aspy_abi_version = lambda: 1
+    native.aspy_capabilities = lambda: {"schema_version": 1, "capabilities": groups}
+    monkeypatch.delitem(sys.modules, "spikingjelly_npu_aspy")
+    adapter = importlib.import_module("spikingjelly_npu_aspy")
+    assert adapter.supports_fedsnn_bntt_decay_lif_eval is has_fused_capability
+
+
 def test_aspy_adapter_versioned_bundle_ignores_undeclared_raw_compact_symbols(
     monkeypatch,
 ):

@@ -149,3 +149,29 @@ Expected ordinary native entries have `backend="aspy"` and a reason naming the f
 ## What this repository does not change
 
 It does not modify active configurations, running queues, experiment results, datasets, or the machine-wide CANN installation. Application-side adoption must remain explicit and must follow that application's own identity and experiment-lifecycle rules.
+
+
+## Grouped BNTT and fused DecayLIF
+
+Pass `packed=True` to `BNTT1d` or `BNTT2d` to group the independent time steps during eligible Ascend training. The layer keeps one set of parameters and running statistics per time step, so existing BNTT state dicts can be loaded directly. The ordinary per-step route handles CPU and other configurations. Use FP32 when training requires the documented gradient tolerance. See the [operator trials](performance.md#bntt-and-decaylif-operator-trials).
+
+For inference, freeze BNTT and prepare the FP32 affine coefficients once for each layer and feature shape. Refresh them after changing the BatchNorm state or moving the model to another device. The example assumes `current_seq` holds the time-major convolution currents on Ascend.
+
+```python
+from math import prod
+
+import torch
+
+from spikingjelly_npu.fedsnn import BNTT2d, DecayLIF, bntt_eval_coefficients
+
+bntt = BNTT2d(current_seq.shape[0], current_seq.shape[2], packed=True)
+bntt = bntt.to(current_seq.device).eval()
+lif = DecayLIF(0.95, backend="aspy").eval()
+# Load trained BNTT parameters and running statistics before folding.
+
+with torch.inference_mode():
+    scale, shift = bntt_eval_coefficients(bntt, prod(current_seq.shape[3:]))
+    spikes = lif.forward_bntt_eval(current_seq, scale, shift)
+```
+
+The inference entry point accepts FP32 and BF16 currents and returns FP32 spikes. The current AsPy bundle can fuse the affine transform and spike scan when the flattened feature size is a multiple of eight. An older bundle uses a separate affine transform and the ordinary DecayLIF route. Inspect `lif.last_backend_route.native_region` to see which kernel ran. An eager `backend="torch"` DecayLIF uses the same prepared coefficients.

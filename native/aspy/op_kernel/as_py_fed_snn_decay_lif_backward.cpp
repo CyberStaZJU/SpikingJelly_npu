@@ -52,20 +52,6 @@ class KernelAsPyFedSNNDecayLifBackward {
   }
 
  private:
-  __aicore__ inline void CopyOut(
-      GlobalTensor<float>& destination,
-      uint64_t offset,
-      const LocalTensor<float>& source,
-      uint32_t count) {
-    LocalTensor<float> output = output_queue_.AllocTensor<float>();
-    Adds(output, source, 0.0f, static_cast<int32_t>(count));
-    PipeBarrier<PIPE_V>();
-    output_queue_.EnQue(output);
-    output = output_queue_.DeQue<float>();
-    DataCopy(destination[offset], output, count);
-    output_queue_.FreeTensor(output);
-  }
-
   __aicore__ inline void ProcessTile(uint32_t begin, uint32_t count) {
     Duplicate(carry_, 0.0f, static_cast<int32_t>(count));
     PipeBarrier<PIPE_V>();
@@ -102,12 +88,16 @@ class KernelAsPyFedSNNDecayLifBackward {
       // grad_h = grad_spike * ATan'(h-threshold) + carry.
       Mul(grad_spike, grad_spike, surrogate_, static_cast<int32_t>(count));
       PipeBarrier<PIPE_V>();
-      Add(carry_, grad_spike, carry_, static_cast<int32_t>(count));
+      LocalTensor<float> grad_current = output_queue_.AllocTensor<float>();
+      Add(grad_current, grad_spike, carry_, static_cast<int32_t>(count));
       PipeBarrier<PIPE_V>();
-      CopyOut(grad_current_seq_gm_, offset, carry_, count);
       // The detached soft reset contributes identity; charge contributes decay.
-      Muls(carry_, carry_, membrane_decay_, static_cast<int32_t>(count));
+      Muls(carry_, grad_current, membrane_decay_, static_cast<int32_t>(count));
       PipeBarrier<PIPE_V>();
+      output_queue_.EnQue(grad_current);
+      grad_current = output_queue_.DeQue<float>();
+      DataCopy(grad_current_seq_gm_[offset], grad_current, count);
+      output_queue_.FreeTensor(grad_current);
 
       h_queue_.FreeTensor(h);
       grad_spike_queue_.FreeTensor(grad_spike);

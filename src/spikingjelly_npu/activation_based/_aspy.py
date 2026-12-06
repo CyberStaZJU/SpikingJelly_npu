@@ -14,7 +14,7 @@ import math
 import os
 from dataclasses import dataclass
 from types import ModuleType
-from typing import Any, NoReturn
+from typing import Any, Callable, NoReturn
 
 import torch
 
@@ -155,6 +155,7 @@ _LOGICAL_OPERATIONS = {
     "plif": "activation_based.neuron.plif.multi_step",
     "klif": "activation_based.neuron.klif.multi_step",
     "fedsnn_decay_lif": "fedsnn.decay_lif",
+    "fedsnn_bntt_decay_lif_eval": "fedsnn.bntt_decay_lif_eval",
 }
 
 _NATIVE_REASONS = {
@@ -165,6 +166,7 @@ _NATIVE_REASONS = {
     "plif": "Ascend C fused multi-step PLIF kernel",
     "klif": "Ascend C fused multi-step KLIF kernel",
     "fedsnn_decay_lif": "Ascend C fused multi-step FedSNN decay-LIF kernel",
+    "fedsnn_bntt_decay_lif_eval": "Ascend C fused BNTT and FedSNN decay-LIF inference kernel",
 }
 
 
@@ -1164,6 +1166,32 @@ def try_klif_multi_step(
     )
 
 
+def _validate_fedsnn_spikes(spike_seq: object, current_seq: torch.Tensor) -> None:
+    if not isinstance(spike_seq, torch.Tensor):
+        raise TypeError("AsPy FedSNN decay-LIF result must be a tensor")
+    if spike_seq.shape != current_seq.shape:
+        raise ValueError(
+            "AsPy FedSNN decay-LIF spike_seq shape mismatch: "
+            f"expected {tuple(current_seq.shape)}, got {tuple(spike_seq.shape)}"
+        )
+    if (
+        spike_seq.device != current_seq.device
+        or spike_seq.dtype != current_seq.dtype
+    ):
+        raise ValueError(
+            "AsPy FedSNN decay-LIF native spike_seq must match native input device and dtype"
+        )
+    if not spike_seq.is_contiguous() or spike_seq.storage_offset() != 0:
+        raise ValueError(
+            "AsPy FedSNN decay-LIF native spike_seq must be contiguous with storage offset zero"
+        )
+    spike_format_error = _require_npu_nd(spike_seq)
+    if spike_format_error is not None:
+        raise ValueError(
+            f"AsPy FedSNN decay-LIF native spike_seq is not bridge-safe: {spike_format_error}"
+        )
+
+
 def try_fedsnn_decay_lif(
     current_seq: torch.Tensor,
     *,
@@ -1266,29 +1294,7 @@ def try_fedsnn_decay_lif(
         request.surrogate_name,
         request.surrogate_alpha,
     )
-    if not isinstance(spike_seq, torch.Tensor):
-        raise TypeError("AsPy FedSNN decay-LIF result must be a tensor")
-    if spike_seq.shape != request.current_seq.shape:
-        raise ValueError(
-            "AsPy FedSNN decay-LIF spike_seq shape mismatch: "
-            f"expected {tuple(request.current_seq.shape)}, got {tuple(spike_seq.shape)}"
-        )
-    if (
-        spike_seq.device != request.current_seq.device
-        or spike_seq.dtype != request.current_seq.dtype
-    ):
-        raise ValueError(
-            "AsPy FedSNN decay-LIF native spike_seq must match native input device and dtype"
-        )
-    if not spike_seq.is_contiguous() or spike_seq.storage_offset() != 0:
-        raise ValueError(
-            "AsPy FedSNN decay-LIF native spike_seq must be contiguous with storage offset zero"
-        )
-    spike_format_error = _require_npu_nd(spike_seq)
-    if spike_format_error is not None:
-        raise ValueError(
-            f"AsPy FedSNN decay-LIF native spike_seq is not bridge-safe: {spike_format_error}"
-        )
+    _validate_fedsnn_spikes(spike_seq, request.current_seq)
     format_conversion = (
         "ncdhw-to-nd-copy" if current_seq.ndim == 5 and source_format == 30 else None
     )
@@ -1306,6 +1312,75 @@ def try_fedsnn_decay_lif(
         format_conversion=format_conversion,
         dtype_conversion=plan.dtype_conversion,
         dtype_conversion_bytes=plan.dtype_conversion_bytes,
+    )
+
+
+def try_fedsnn_bntt_decay_lif_eval(
+    current_seq: torch.Tensor,
+    *,
+    coefficients: Callable[[], tuple[torch.Tensor, torch.Tensor]],
+    membrane_decay: float,
+    v_threshold: float,
+    strict: bool = True,
+) -> tuple[torch.Tensor, AsPyRoute] | None:
+    """Use the optional inference kernel while retaining the native LIF fallback."""
+    if (
+        torch.is_grad_enabled()
+        or current_seq.device.type != "npu"
+        or current_seq.dtype not in (torch.float32, torch.bfloat16)
+        or current_seq.ndim < 3
+        or current_seq.numel() == 0
+        or math.prod(current_seq.shape[2:]) % 8 != 0
+    ):
+        return None
+
+    # The adapter can flatten ordinary ND, NCHW and NCDHW layouts.
+    format_id, error = _npu_format_value(current_seq)
+    if error is not None or format_id not in (0, 2, 30):
+        return None
+
+    capability = "fedsnn_bntt_decay_lif_eval"
+    extension, capabilities, _ = _load_for_capability(
+        capability,
+        strict=False,
+        training=False,
+        adapter_symbol=capability,
+    )
+    if extension is None:
+        return None
+
+    from torch_npu import npu_format_cast
+
+    with torch.autocast(device_type="npu", enabled=False):
+        current = current_seq.float().flatten(2).contiguous()
+        if current.storage_offset() != 0:
+            current = current.clone()
+        format_error = _require_npu_nd(current)
+        if format_error is not None:
+            current = npu_format_cast(current, 2)
+        scale, shift = coefficients()
+        prepared = []
+        for coefficient in (scale, shift):
+            coefficient = coefficient.contiguous()
+            if coefficient.storage_offset() != 0:
+                coefficient = coefficient.clone()
+            if _require_npu_nd(coefficient) is not None:
+                coefficient = npu_format_cast(coefficient, 2)
+            prepared.append(coefficient)
+        spikes = extension.fedsnn_bntt_decay_lif_eval(
+            current, *prepared, membrane_decay, v_threshold
+        )
+    _validate_fedsnn_spikes(spikes, current)
+    cast_bf16 = current_seq.dtype == torch.bfloat16
+    return spikes.view_as(current_seq), native_route(
+        capability,
+        capabilities,
+        requested_backend="aspy",
+        strict=strict,
+        training=False,
+        format_conversion="to-nd-copy" if format_error is not None else None,
+        dtype_conversion="bf16-to-fp32" if cast_bf16 else None,
+        dtype_conversion_bytes=current_seq.numel() * 6 if cast_bf16 else None,
     )
 
 

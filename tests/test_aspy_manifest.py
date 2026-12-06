@@ -30,6 +30,7 @@ def test_operator_manifest_matches_all_current_native_sources_and_symbols():
     build_aspy.validate_manifest(manifest, root=ROOT)
 
     assert manifest.capabilities == (
+        "fedsnn_bntt_decay_lif_eval",
         "fedsnn_decay_lif",
         "if",
         "if_compact",
@@ -39,6 +40,7 @@ def test_operator_manifest_matches_all_current_native_sources_and_symbols():
         "plif",
     )
     assert manifest.symbols == (
+        "fedsnn_bntt_decay_lif_eval",
         "fedsnn_decay_lif_backward",
         "fedsnn_decay_lif_forward",
         "if_backward",
@@ -54,7 +56,7 @@ def test_operator_manifest_matches_all_current_native_sources_and_symbols():
         "plif_backward",
         "plif_forward",
     )
-    assert len(manifest.operators) == 14
+    assert len(manifest.operators) == 15
 
 
 def test_manifest_script_output_is_deterministic_and_machine_readable():
@@ -79,6 +81,7 @@ def test_manifest_script_output_is_deterministic_and_machine_readable():
     assert capabilities["aspy_abi_version"] == 1
     assert capabilities["symbols"] == symbols
     assert sorted(capabilities["capabilities"]) == [
+        "fedsnn_bntt_decay_lif_eval",
         "fedsnn_decay_lif",
         "if",
         "if_compact",
@@ -92,6 +95,10 @@ def test_manifest_script_output_is_deterministic_and_machine_readable():
 def test_distribution_manifests_cover_compact_native_contract():
     manifest_entries = {
         "native/aspy/operator_manifest.json",
+        "native/aspy/definition/aspy_fedsnn_bntt_decay_lif_eval.json",
+        "native/aspy/op_host/as_py_fed_snn_bntt_decay_lif_eval.cpp",
+        "native/aspy/op_host/as_py_fed_snn_bntt_decay_lif_eval_tiling.h",
+        "native/aspy/op_kernel/as_py_fed_snn_bntt_decay_lif_eval.cpp",
         "native/aspy/definition/aspy_if_compact_forward.json",
         "native/aspy/definition/aspy_lif_compact_forward.json",
         "native/aspy/op_host/as_py_if_compact_forward.cpp",
@@ -126,6 +133,10 @@ def audit_built_distributions(dist_directory: Path) -> None:
 
     required_source_suffixes = {
         "native/aspy/operator_manifest.json",
+        "native/aspy/definition/aspy_fedsnn_bntt_decay_lif_eval.json",
+        "native/aspy/op_host/as_py_fed_snn_bntt_decay_lif_eval.cpp",
+        "native/aspy/op_host/as_py_fed_snn_bntt_decay_lif_eval_tiling.h",
+        "native/aspy/op_kernel/as_py_fed_snn_bntt_decay_lif_eval.cpp",
         "native/aspy/definition/aspy_if_compact_forward.json",
         "native/aspy/definition/aspy_lif_compact_forward.json",
         "native/aspy/op_host/as_py_if_compact_forward.cpp",
@@ -295,7 +306,8 @@ def test_manifest_mutation_changes_every_generated_build_contract(tmp_path):
     build_aspy = _build_module()
     payload = json.loads(MANIFEST.read_text())
     mutated = copy.deepcopy(payload)
-    operator = mutated["capabilities"][1]["operators"][0]
+    group = next(group for group in mutated["capabilities"] if group["name"] == "if")
+    operator = group["operators"][0]
     operator["op"] = "AsPyIfForwardV2"
     operator["symbol"] = "if_forward_v2"
     operator["kernel_source"] = "native/aspy/op_kernel/as_py_if_forward_v2.cpp"
@@ -311,6 +323,6 @@ def test_manifest_mutation_changes_every_generated_build_contract(tmp_path):
         project=tmp_path / "project",
         root=ROOT,
     )
-    assert "AsPyIfForwardV2" in commands[2]
+    assert any("AsPyIfForwardV2" in command for command in commands)
     assert "as_py_if_forward_v2.cpp" in build_aspy._render_kernel_cmake(manifest)
     assert "if_forward_v2" in json.dumps(manifest.capability_payload())

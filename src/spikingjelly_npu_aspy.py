@@ -48,6 +48,11 @@ fedsnn_decay_lif_forward = getattr(_native, "fedsnn_decay_lif_forward", None)
 supports_fedsnn_decay_lif = callable(fedsnn_decay_lif_forward) and callable(
     fedsnn_decay_lif_backward
 )
+fedsnn_bntt_decay_lif_eval = getattr(_native, "fedsnn_bntt_decay_lif_eval", None)
+supports_fedsnn_bntt_decay_lif_eval = (
+    _native_capabilities.supports("fedsnn_bntt_decay_lif_eval")
+    and callable(fedsnn_bntt_decay_lif_eval)
+)
 
 
 def _npu_format(tensor: torch.Tensor) -> int | None:

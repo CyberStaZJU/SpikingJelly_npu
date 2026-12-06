@@ -5,6 +5,7 @@ endif()
 
 add_kernel_compile(AsPyFedSNNDecayLifForward ${CMAKE_CURRENT_SOURCE_DIR}/as_py_fed_snn_decay_lif_forward.cpp)
 add_kernel_compile(AsPyFedSNNDecayLifBackward ${CMAKE_CURRENT_SOURCE_DIR}/as_py_fed_snn_decay_lif_backward.cpp)
+add_kernel_compile(AsPyFedSNNBnttDecayLifEval ${CMAKE_CURRENT_SOURCE_DIR}/as_py_fed_snn_bntt_decay_lif_eval.cpp)
 add_kernel_compile(AsPyIfForward ${CMAKE_CURRENT_SOURCE_DIR}/as_py_if_forward.cpp)
 add_kernel_compile(AsPyIfBackward ${CMAKE_CURRENT_SOURCE_DIR}/as_py_if_backward.cpp)
 add_kernel_compile(AsPyIfCompactForward ${CMAKE_CURRENT_SOURCE_DIR}/as_py_if_compact_forward.cpp)

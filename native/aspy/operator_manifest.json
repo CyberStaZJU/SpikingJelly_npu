@@ -29,6 +29,23 @@
       ]
     },
     {
+      "definition": "native/aspy/definition/aspy_fedsnn_bntt_decay_lif_eval.json",
+      "name": "fedsnn_bntt_decay_lif_eval",
+      "inference_only": true,
+      "operators": [
+        {
+          "direction": "forward",
+          "host_sources": [
+            "native/aspy/op_host/as_py_fed_snn_bntt_decay_lif_eval_tiling.h",
+            "native/aspy/op_host/as_py_fed_snn_bntt_decay_lif_eval.cpp"
+          ],
+          "kernel_source": "native/aspy/op_kernel/as_py_fed_snn_bntt_decay_lif_eval.cpp",
+          "op": "AsPyFedSNNBnttDecayLifEval",
+          "symbol": "fedsnn_bntt_decay_lif_eval"
+        }
+      ]
+    },
+    {
       "definition": "native/aspy/definition/aspy_if_forward.json",
       "name": "if",
       "operators": [

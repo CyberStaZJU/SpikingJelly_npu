@@ -1,8 +1,10 @@
+import copy
 from types import SimpleNamespace
 
 import pytest
 import torch
 
+from spikingjelly_npu._bntt import batched_bntt
 from spikingjelly_npu.activation_based import _aspy, surrogate
 from spikingjelly_npu.fedsnn import (
     BNTT1d,
@@ -12,6 +14,7 @@ from spikingjelly_npu.fedsnn import (
     PackedBNTTConvNet,
     PackedBNTTMLP,
     PoissonEncoder,
+    bntt_eval_coefficients,
 )
 from spikingjelly_npu.npu.amp import npu_bf16_autocast
 from spikingjelly_npu.routing import ProviderRoute
@@ -111,6 +114,48 @@ def test_packed_bntt_mlp_bf16_profile_has_bf16_spikes_and_fp32_logits(monkeypatc
     assert all(parameter.dtype == torch.float32 for parameter in model.parameters())
     assert all(parameter.grad is not None for parameter in model.parameters())
     assert all(parameter.grad.dtype == torch.float32 for parameter in model.parameters())
+
+
+@pytest.mark.parametrize("shape", [(3, 4, 8), (3, 4, 8, 2, 2)])
+def test_grouped_bntt_preserves_statistics_and_gradients(shape):
+    bntt_type = BNTT1d if len(shape) == 3 else BNTT2d
+    grouped = bntt_type(3, 8, packed=True)
+    reference = copy.deepcopy(grouped)
+    currents = torch.randn(shape).requires_grad_()
+    reference_currents = currents.detach().clone().requires_grad_()
+    actual = batched_bntt(grouped.layers, currents)
+    expected = reference(reference_currents)
+    torch.testing.assert_close(actual, expected)
+    upstream = torch.randn_like(expected)
+    actual.backward(upstream)
+    expected.backward(upstream)
+    torch.testing.assert_close(currents.grad, reference_currents.grad)
+    torch.testing.assert_close(grouped.state_dict(), reference.state_dict())
+    for actual_parameter, expected_parameter in zip(
+        grouped.parameters(), reference.parameters(), strict=True
+    ):
+        torch.testing.assert_close(actual_parameter.grad, expected_parameter.grad)
+
+
+def test_bntt_decay_lif_evaluation_preserves_the_fp32_affine_step(monkeypatch):
+    norm = BNTT2d(2, 2).eval()
+    lif = DecayLIF(0.95, backend="aspy").eval()
+    current = torch.randn(2, 3, 2, 2, 2, dtype=torch.bfloat16)
+    scale, shift = bntt_eval_coefficients(norm, 4)
+    monkeypatch.setattr(
+        _aspy, "_load_extension", lambda: pytest.fail("CPU input loaded the extension")
+    )
+    with pytest.raises(ValueError, match="requires eval"):
+        lif.forward_bntt_eval(current, scale, shift)
+    with torch.inference_mode():
+        normalized = torch.stack([step(value.float()) for step, value in zip(
+            norm.layers, current, strict=True
+        )])
+        expected = DecayLIF(0.95).eval()(normalized)
+        actual = lif.forward_bntt_eval(current, scale, shift)
+    assert actual.dtype == torch.float32
+    torch.testing.assert_close(actual, expected, atol=0, rtol=0)
+    assert lif.last_backend_route.backend == "torch"
 
 
 def test_decay_lif_exact_order_forward_gradient_and_state_dict_neutrality():

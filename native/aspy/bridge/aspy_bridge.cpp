@@ -7,6 +7,7 @@
 #include <vector>
 
 #include "aspy_capabilities.generated.h"
+#include "aclnn_as_py_fed_snn_bntt_decay_lif_eval.h"
 #include "aclnn_as_py_fed_snn_decay_lif_backward.h"
 #include "aclnn_as_py_fed_snn_decay_lif_forward.h"
 #include "aclnn_as_py_if_backward.h"
@@ -113,6 +114,63 @@ at::Tensor empty_nd_like(const at::Tensor& reference) {
 }
 
 }  // namespace
+
+at::Tensor fedsnn_bntt_decay_lif_eval(
+    const at::Tensor& current_seq,
+    const at::Tensor& scale,
+    const at::Tensor& shift,
+    double membrane_decay,
+    double v_threshold) {
+  TORCH_CHECK(
+      !at::GradMode::is_enabled(),
+      "Fused BNTT and decay-LIF requires no_grad or inference_mode");
+  check_tensor(current_seq, "current_seq");
+  check_tensor(scale, "scale");
+  check_tensor(shift, "shift");
+  TORCH_CHECK(
+      current_seq.dim() == 3 && current_seq.numel() != 0 && current_seq.size(2) % 8 == 0,
+      "current_seq must be nonempty [T, N, F] with F divisible by 8");
+  TORCH_CHECK(
+      scale.dim() == 2 && scale.size(0) == current_seq.size(0) &&
+          scale.size(1) == current_seq.size(2) && shift.sizes().equals(scale.sizes()),
+      "scale and shift must both be [T, F]");
+  TORCH_CHECK(
+      scale.device() == current_seq.device() && shift.device() == current_seq.device(),
+      "fused tensor device mismatch");
+  TORCH_CHECK(
+      membrane_decay >= 0.0 && membrane_decay <= 1.0,
+      "membrane_decay must be in [0, 1]");
+  TORCH_CHECK(std::isfinite(v_threshold), "v_threshold must be finite");
+
+  c10_npu::NPUGuard device_guard(current_seq.device());
+  at::Tensor spikes = empty_nd_like(current_seq);
+  auto current_acl = std::make_shared<AclTensorHandle>(current_seq);
+  auto scale_acl = std::make_shared<AclTensorHandle>(scale);
+  auto shift_acl = std::make_shared<AclTensorHandle>(shift);
+  auto spikes_acl = std::make_shared<AclTensorHandle>(spikes);
+
+  uint64_t workspace_size = 0;
+  aclOpExecutor* executor = nullptr;
+  check_aclnn(
+      aclnnAsPyFedSNNBnttDecayLifEvalGetWorkspaceSize(
+          current_acl->get(), scale_acl->get(), shift_acl->get(),
+          membrane_decay, v_threshold, spikes_acl->get(), &workspace_size, &executor),
+      "aclnnAsPyFedSNNBnttDecayLifEvalGetWorkspaceSize");
+  TORCH_CHECK(executor != nullptr, "ACLNN returned a null BNTT and decay-LIF executor");
+  const auto stream =
+      c10_npu::getCurrentNPUStream(current_seq.device().index()).stream(false);
+  at::Tensor workspace = make_workspace(current_seq, workspace_size);
+  // Keep the descriptors and ACLNN workspace alive until the task queue
+  // submits this launch on the caller's current stream.
+  at_npu::native::OpCommand::RunOpApiV2(
+      "aclnnAsPyFedSNNBnttDecayLifEval",
+      [workspace, workspace_size, executor, stream, current_acl, scale_acl, shift_acl, spikes_acl]()
+          mutable -> int {
+        void* pointer = workspace.defined() ? workspace.data_ptr() : nullptr;
+        return aclnnAsPyFedSNNBnttDecayLifEval(pointer, workspace_size, executor, stream);
+      });
+  return spikes;
+}
 
 std::vector<at::Tensor> fedsnn_decay_lif_forward(
     const at::Tensor& current_seq,
@@ -1258,6 +1316,9 @@ PYBIND11_MODULE(TORCH_EXTENSION_NAME, module) {
   module.def(
       "aspy_capabilities",
       []() { return std::string(kSpikingJellyNpuAsPyCapabilitiesJson); });
+  module.def(
+      "fedsnn_bntt_decay_lif_eval", &fedsnn_bntt_decay_lif_eval,
+      "AsPy inference-only BNTT and FedSNN decay-LIF (NPU)");
   module.def(
       "fedsnn_decay_lif_forward",
       &fedsnn_decay_lif_forward,

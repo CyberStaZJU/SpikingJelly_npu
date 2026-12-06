@@ -295,3 +295,44 @@ The actual-model client execution path is qualified and materially faster, but d
 - unchanged experiment identity and protocol semantics for every reported comparison.
 
 The earlier aspirational 1.5× local-training threshold is not claimed: the measured complete-client speedup is 1.141× versus `packed_eager` and 1.213× versus `legacy_stepwise`. Report those measured values rather than substituting component-kernel speedups.
+
+## BNTT and DecayLIF operator trials
+
+The December 6, 2026 measurements used Ascend 910B4 (`npu:7`), **openEuler 22.03 LTS-SP3** (Linux `5.10.0-182.0.0.95.oe2203sp3.aarch64`), CANN 8.5.0, Python 3.10.20, and PyTorch/torch-npu 2.9.0. Both implementations in every pair ran on this post-upgrade stack, so the comparisons measure the operator changes under the same OS.
+
+The model trials used AlexNet-BNTT with four time steps, batch 128, and synthetic pre-encoded CIFAR-sized inputs `[4,128,3,32,32]`. Training included cross-entropy, backward, and an SGD update. Inference used precomputed BNTT coefficients. Each path used eight warm-up calls and 24 individually synchronized timing samples per process. The table reports the median of three fresh-process medians.
+
+| Change | Precision | Baseline | Optimized | Latency reduction |
+|---|---|---:|---:|---:|
+| Grouped BNTT training | FP32 | 119.4 ms | 82.3 ms | 31% |
+| Grouped BNTT training | Mixed BF16 | 101.86 ms | 63.79 ms | 37% |
+| Fused BNTT + DecayLIF inference | FP32 | 12.06 ms | 5.43 ms | 55% |
+| Fused BNTT + DecayLIF inference | Mixed BF16 | 11.65 ms | 5.63 ms | 52% |
+
+- **Grouped BNTT.** Treat each time-step/channel pair as its own BatchNorm channel. This reduces 24 BatchNorm calls to six while preserving separate affine parameters and running statistics. FP32 passed the spike, gradient (`rtol=5e-5, atol=3e-5`), and running-statistics checks. Mixed BF16 used FP32 BatchNorm and membrane arithmetic. The maximum absolute gradient differences versus separate BNTT were `2.44e-4` at batch 128 and `4.88e-4` at batch 42, exceeding that tolerance.
+- **Tuned DecayLIF.** Writing the computed values into the output buffers cuts on-chip copies. Compared with the `v0.2.0` bundle, backward latency fell **2.7%–7.2%** across seven FP32 `[4,F]` shapes with `F` equal to 8,388,608, 6,291,456, 3,145,728, 2,097,152, 131,072, 4,152, and 24. Forward latency varied from a 3.1% increase to a 5.5% decrease. Spikes, charged membrane values, and gradients matched bitwise. The isolated scans used eight warmups and 25 synchronized samples per path in each of three fresh processes.
+- **Fused inference.** Combining the frozen BatchNorm transform with DecayLIF avoids writing and reloading the normalized sequence. Computing `weight / sqrt(variance + eps)` in FP32 preserved CANN's rounding order. The fused route matched all 1,920 threshold-adjacent checks and matched the separate route's spikes and logits at batches 128, 42, and 1 within each precision.
+
+A separate three-pair comparison of two already-fused kernels measured 7.23 → 7.31 ms in FP32 and 7.90 → 8.00 ms in mixed BF16 when generating spikes directly in the output queue. Each variant used 12 warmups and 60 synchronized samples, with alternating order across process pairs. The model speedups above come from combining BNTT and DecayLIF.
+
+To repeat the AlexNet trials, run the following from the consumer application checkout with its `scripts/benchmark_snn_operators.py`, a sourced CANN environment, and the current AsPy bundle. Use an idle device for each command and store outputs outside the checkout.
+
+```bash
+for precision in fp32 bf16; do
+  for run in 1 2 3; do
+    python scripts/benchmark_snn_operators.py --device npu:7 --mode train \
+      --batch 128 --precision "$precision" --variants baseline batched \
+      --warmup 8 --iterations 24 --output "/tmp/bntt-$precision-$run.json"
+    python scripts/benchmark_snn_operators.py --device npu:7 --mode eval \
+      --batch 128 --precision "$precision" --variants baseline fused \
+      --warmup 8 --iterations 24 --output "/tmp/bntt-lif-$precision-$run.json"
+  done
+done
+
+# Repeat in three fresh processes with each native bundle activated.
+python scripts/benchmark_snn_operators.py --device npu:7 --mode operator \
+  --neurons 8388608 6291456 3145728 2097152 131072 4152 24 \
+  --warmup 8 --iterations 25
+```
+
+Use `--batch 42` and `--batch 1` for the evaluation parity checks, and use `--mode threshold` for the threshold probe. The [application integration guide](fedsnn-integration.md#grouped-bntt-and-fused-decaylif) shows the library entry points. The `v0.2.0` release bundle supports separate DecayLIF. Build the current source to use the fused operator and the tuned standalone kernels.

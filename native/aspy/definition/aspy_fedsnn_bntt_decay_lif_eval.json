@@ -1,0 +1,17 @@
+[
+  {
+    "op": "AsPyFedSNNBnttDecayLifEval",
+    "input_desc": [
+      {"name": "currentSeq", "param_type": "required", "format": ["ND"], "type": ["fp32"]},
+      {"name": "scale", "param_type": "required", "format": ["ND"], "type": ["fp32"]},
+      {"name": "shift", "param_type": "required", "format": ["ND"], "type": ["fp32"]}
+    ],
+    "output_desc": [
+      {"name": "spikeSeq", "param_type": "required", "format": ["ND"], "type": ["fp32"]}
+    ],
+    "attr": [
+      {"name": "membraneDecay", "param_type": "required", "type": "float"},
+      {"name": "vThreshold", "param_type": "required", "type": "float"}
+    ]
+  }
+]

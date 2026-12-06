@@ -4,7 +4,6 @@ using namespace AscendC;
 
 namespace {
 constexpr uint32_t kVectorRepeat = 64;
-constexpr uint32_t kCalcUbBytes = 128 * 1024;
 
 class KernelAsPyFedSNNDecayLifForward {
  public:
@@ -29,13 +28,13 @@ class KernelAsPyFedSNNDecayLifForward {
 
     const uint32_t buffer_bytes = tile_length_ * sizeof(float);
     pipe_.InitBuffer(input_queue_, 1, buffer_bytes);
-    pipe_.InitBuffer(output_queue_, 1, buffer_bytes);
-    pipe_.InitBuffer(calc_buffer_, kCalcUbBytes);
+    pipe_.InitBuffer(output_queue_, 2, buffer_bytes);
+    const uint32_t mask_bytes =
+        (tile_length_ + kVectorRepeat - 1U) / kVectorRepeat * (kVectorRepeat / 8U);
+    pipe_.InitBuffer(calc_buffer_, buffer_bytes + ((mask_bytes + 31U) / 32U) * 32U);
     LocalTensor<uint8_t> ub = calc_buffer_.Get<uint8_t>();
     membrane_ = ub[0].ReinterpretCast<float>();
-    charged_ = ub[buffer_bytes].ReinterpretCast<float>();
-    spike_ = ub[2U * buffer_bytes].ReinterpretCast<float>();
-    mask_ = ub[3U * buffer_bytes];
+    mask_ = ub[buffer_bytes];
   }
 
   __aicore__ inline void Process() {
@@ -53,11 +52,8 @@ class KernelAsPyFedSNNDecayLifForward {
   __aicore__ inline void CopyOut(
       GlobalTensor<float>& destination,
       uint64_t offset,
-      const LocalTensor<float>& source,
+      LocalTensor<float> output,
       uint32_t count) {
-    LocalTensor<float> output = output_queue_.AllocTensor<float>();
-    Adds(output, source, 0.0f, static_cast<int32_t>(count));
-    PipeBarrier<PIPE_V>();
     output_queue_.EnQue(output);
     output = output_queue_.DeQue<float>();
     DataCopy(destination[offset], output, count);
@@ -76,34 +72,37 @@ class KernelAsPyFedSNNDecayLifForward {
       input_queue_.EnQue(current);
       current = input_queue_.DeQue<float>();
 
+      LocalTensor<float> charged = output_queue_.AllocTensor<float>();
+      LocalTensor<float> spike = output_queue_.AllocTensor<float>();
       // Preserve FedSNN's exact FP32 operation order.
-      Muls(charged_, membrane_, membrane_decay_, static_cast<int32_t>(count));
+      Muls(charged, membrane_, membrane_decay_, static_cast<int32_t>(count));
       PipeBarrier<PIPE_V>();
-      Add(charged_, charged_, current, static_cast<int32_t>(count));
+      Add(charged, charged, current, static_cast<int32_t>(count));
       PipeBarrier<PIPE_V>();
       input_queue_.FreeTensor(current);
-      CopyOut(h_seq_gm_, offset, charged_, count);
 
       const uint32_t compare_count =
           (count + kVectorRepeat - 1U) / kVectorRepeat * kVectorRepeat;
-      CompareScalar(mask_, charged_, threshold_, CMPMODE::GE, compare_count);
+      CompareScalar(mask_, charged, threshold_, CMPMODE::GE, compare_count);
       PipeBarrier<PIPE_V>();
-      Duplicate(spike_, 1.0f, static_cast<int32_t>(count));
+      Duplicate(spike, 1.0f, static_cast<int32_t>(count));
       PipeBarrier<PIPE_V>();
       Select(
-          spike_,
+          spike,
           mask_,
-          spike_,
+          spike,
           0.0f,
           SELMODE::VSEL_TENSOR_SCALAR_MODE,
           count);
       PipeBarrier<PIPE_V>();
-      CopyOut(spike_seq_gm_, offset, spike_, count);
+      Muls(membrane_, spike, threshold_, static_cast<int32_t>(count));
+      PipeBarrier<PIPE_V>();
+      Sub(membrane_, charged, membrane_, static_cast<int32_t>(count));
+      PipeBarrier<PIPE_V>();
 
-      Muls(membrane_, spike_, threshold_, static_cast<int32_t>(count));
-      PipeBarrier<PIPE_V>();
-      Sub(membrane_, charged_, membrane_, static_cast<int32_t>(count));
-      PipeBarrier<PIPE_V>();
+      // The vectors already occupy DMA output buffers.
+      CopyOut(h_seq_gm_, offset, charged, count);
+      CopyOut(spike_seq_gm_, offset, spike, count);
     }
   }
 
@@ -112,8 +111,6 @@ class KernelAsPyFedSNNDecayLifForward {
   TQue<QuePosition::VECOUT, 1> output_queue_;
   TBuf<QuePosition::VECCALC> calc_buffer_;
   LocalTensor<float> membrane_;
-  LocalTensor<float> charged_;
-  LocalTensor<float> spike_;
   LocalTensor<uint8_t> mask_;
   GlobalTensor<float> current_seq_gm_;
   GlobalTensor<float> spike_seq_gm_;

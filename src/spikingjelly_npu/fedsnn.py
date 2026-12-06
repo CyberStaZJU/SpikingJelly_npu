@@ -12,6 +12,7 @@ import math
 import torch
 from torch import Tensor, nn
 
+from ._bntt import batched_bntt, can_pack_bntt, eval_coefficients, has_module_hooks
 from .activation_based import _aspy, layer, surrogate
 from .npu.amp import is_npu_bf16_autocast_active
 
@@ -179,6 +180,53 @@ class FedSNNDecayLIF(nn.Module):
         )
 
 
+    def forward_bntt_eval(self, current_seq: Tensor, scale: Tensor, shift: Tensor) -> Tensor:
+        """Apply frozen BNTT and DecayLIF to a [T, N, ...] FP32 or BF16 input.
+
+        Scale and shift are FP32 [T, F] tensors, where F is the product of the
+        trailing input dimensions. The result uses FP32. Call in evaluation
+        mode and inside no_grad or inference_mode.
+        """
+        if self.training or torch.is_grad_enabled():
+            raise ValueError("forward_bntt_eval requires eval() and no_grad or inference_mode")
+        if (
+            current_seq.ndim < 3
+            or current_seq.numel() == 0
+            or current_seq.dtype not in (torch.float32, torch.bfloat16)
+        ):
+            raise ValueError("current_seq must be nonempty FP32 or BF16 [T, N, ...]")
+        expected_shape = (current_seq.shape[0], math.prod(current_seq.shape[2:]))
+        if any(
+            value.shape != expected_shape
+            or value.dtype != torch.float32
+            or value.device != current_seq.device
+            for value in (scale, shift)
+        ):
+            raise ValueError("scale and shift must be FP32 [T, F] on the current_seq device")
+
+        if (
+            self.backend == "aspy"
+            and type(self.surrogate_function) is surrogate.ATan
+            and self.surrogate_function.spiking
+            and not has_module_hooks(self)
+        ):
+            result = _aspy.try_fedsnn_bntt_decay_lif_eval(
+                current_seq,
+                coefficients=lambda: (scale, shift),
+                membrane_decay=self.membrane_decay,
+                v_threshold=self.v_threshold,
+                strict=self.backend_strict,
+            )
+            if result is not None:
+                spikes, self.last_backend_route = result
+                return spikes
+
+        with torch.autocast(device_type=current_seq.device.type, enabled=False):
+            normalized = current_seq.float().flatten(2) * scale.unsqueeze(1)
+            normalized = normalized + shift.unsqueeze(1)
+            return self(normalized.reshape(current_seq.shape).contiguous())
+
+
 DecayLIF = FedSNNDecayLIF
 
 
@@ -232,8 +280,52 @@ class MultiStepLIF(nn.Module):
         return output
 
 
+def _bntt_forward(
+    layers: nn.ModuleList, input_seq: Tensor, *, packed: bool, sequence_rank: int
+) -> Tensor:
+    mixed_precision = is_npu_bf16_autocast_active()
+    if (
+        packed
+        and input_seq.device.type == "npu"
+        and input_seq.ndim == sequence_rank
+        and input_seq.numel() > 0
+        and (
+            input_seq.dtype == torch.float32
+            or (mixed_precision and input_seq.dtype == torch.bfloat16)
+        )
+        and len(layers) > 0
+        and layers[0].training
+        and math.prod(input_seq.shape[1:2] + input_seq.shape[3:]) > 1
+        and can_pack_bntt(layers, input_seq)
+    ):
+        output = batched_bntt(layers, input_seq)
+        return output.to(dtype=input_seq.dtype) if mixed_precision else output
+
+    if mixed_precision:
+        with torch.autocast(device_type="npu", enabled=False):
+            output = torch.stack(
+                [layers[t](input_seq[t].float()) for t in range(input_seq.shape[0])]
+            )
+        return output.to(dtype=input_seq.dtype)
+    return torch.stack([layers[t](input_seq[t]) for t in range(input_seq.shape[0])])
+
+
+def bntt_eval_coefficients(bntt: BNTT1d | BNTT2d, spatial_size: int = 1) -> tuple[Tensor, Tensor]:
+    """Prepare the affine coefficients from an evaluation-mode FP32 BNTT layer."""
+    if spatial_size < 1:
+        raise ValueError("spatial_size must be positive")
+    if any(
+        norm.training or not norm.affine or not norm.track_running_stats
+        or norm.eps != bntt.layers[0].eps
+        or norm.weight.dtype != torch.float32
+        for norm in bntt.layers
+    ):
+        raise ValueError("expected frozen affine FP32 BatchNorm with matching eps")
+    return eval_coefficients(bntt.layers, spatial_size)
+
+
 class BNTT1d(nn.Module):
-    """Independent BatchNorm1d modules for each simulation timestep."""
+    """Per-step BatchNorm1d with optional grouped Ascend training."""
 
     def __init__(
         self,
@@ -244,11 +336,13 @@ class BNTT1d(nn.Module):
         momentum: float = 0.1,
         affine: bool = True,
         track_running_stats: bool = True,
+        packed: bool = False,
     ) -> None:
         super().__init__()
         if time_steps <= 0:
             raise ValueError("time_steps must be positive")
         self.time_steps = int(time_steps)
+        self.packed = bool(packed)
         self.layers = nn.ModuleList(
             [
                 nn.BatchNorm1d(num_features, eps, momentum, affine, track_running_stats)
@@ -261,17 +355,13 @@ class BNTT1d(nn.Module):
             raise ValueError(
                 f"expected T={self.time_steps}, got input shape={tuple(input_seq.shape)}"
             )
-        if is_npu_bf16_autocast_active():
-            with torch.autocast(device_type="npu", enabled=False):
-                output = torch.stack(
-                    [self.layers[t](input_seq[t].float()) for t in range(self.time_steps)]
-                )
-            return output.to(dtype=input_seq.dtype)
-        return torch.stack([self.layers[t](input_seq[t]) for t in range(self.time_steps)])
+        return _bntt_forward(
+            self.layers, input_seq, packed=getattr(self, "packed", False), sequence_rank=3
+        )
 
 
 class BNTT2d(nn.Module):
-    """Independent BatchNorm2d modules for each simulation timestep."""
+    """Per-step BatchNorm2d with optional grouped Ascend training."""
 
     def __init__(
         self,
@@ -282,11 +372,13 @@ class BNTT2d(nn.Module):
         momentum: float = 0.1,
         affine: bool = True,
         track_running_stats: bool = True,
+        packed: bool = False,
     ) -> None:
         super().__init__()
         if time_steps <= 0:
             raise ValueError("time_steps must be positive")
         self.time_steps = int(time_steps)
+        self.packed = bool(packed)
         self.layers = nn.ModuleList(
             [
                 nn.BatchNorm2d(num_features, eps, momentum, affine, track_running_stats)
@@ -299,13 +391,9 @@ class BNTT2d(nn.Module):
             raise ValueError(
                 f"expected T={self.time_steps}, got input shape={tuple(input_seq.shape)}"
             )
-        if is_npu_bf16_autocast_active():
-            with torch.autocast(device_type="npu", enabled=False):
-                output = torch.stack(
-                    [self.layers[t](input_seq[t].float()) for t in range(self.time_steps)]
-                )
-            return output.to(dtype=input_seq.dtype)
-        return torch.stack([self.layers[t](input_seq[t]) for t in range(self.time_steps)])
+        return _bntt_forward(
+            self.layers, input_seq, packed=getattr(self, "packed", False), sequence_rank=5
+        )
 
 
 class PackedBNTTConvNet(nn.Module):
@@ -523,6 +611,7 @@ __all__ = [
     "MultiStepLIF",
     "BNTT1d",
     "BNTT2d",
+    "bntt_eval_coefficients",
     "PackedBNTTConvNet",
     "PackedBNTTMLP",
 ]
