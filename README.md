@@ -278,13 +278,14 @@ See [`docs/compatibility.md`](docs/compatibility.md) for the full contract.
 
 ## Current component evidence
 
-All AsPy numbers below are component-level measurements on Ascend 910B4 `npu:7`, CANN 8.5.0, Python 3.10.20, torch/torch-npu 2.9.0, FP32. They are not formal FedSNN end-to-end results.
+On 2026-12-06 we retested AsPy `v0.2.0` after the host OS upgrade. The retest used openEuler 22.03 LTS-SP3, Ascend 910B4 `npu:7`, CANN 8.5.0, Python 3.10.20, torch/torch-npu 2.9.0, and the historical FP32 benchmark shapes. See the [post-upgrade benchmark and reproduction commands](docs/performance.md#aspy-if-and-plif-retest-after-the-os-upgrade).
 
-- **IF three paths:** fixed `[B,T,F]=[64,8,4096]`; full reset + gain + IF + linear readout + MSE + backward; 10 warmups, 50 measured iterations, synchronize after warmup and every measured iteration, three fresh processes. Median-of-run-medians: PyTorch 9.241211 ms, AsPy eager 2.685313 ms, AsPy NPUGraph 2.056798 ms. Median run speedups: 3.401488× eager and 4.606828× graph. All graph routes were true NPUGraph; output/loss were exact and maximum gain-gradient absolute error was `9.313225746e-10`.
-- **PLIF:** fixed `[T,B,F]=[8,64,4096]`; forward + spike/final-state loss + backward for input and `w`; 10 warmups, 50 measured iterations, same synchronization policy, three fresh processes. Run speedups were 5.320089×, 6.337813×, and 4.311383×; median 5.320089×. Three fresh determinism hashes, three 20-step optimizer trajectories, and five dynamic-`w` true-NPUGraph replays passed.
+- **IF:** The full-output AsPy route went from 2.685 ms to 2.427 ms (9.6% lower latency). With NPUGraph it went from 2.057 ms to 1.428 ms (30.6% lower).
+- **PLIF:** Native AsPy went from 2.884 ms to 2.344 ms (18.7% lower).
+- **PyTorch comparison:** PyTorch IF and PLIF also ran faster. The median per-process speedups for eager AsPy IF and PLIF fell from 3.40× to 2.83× and from 5.32× to 3.88×, respectively. A controlled A/B test would be needed to measure the OS's contribution on its own.
 - **LIF:** fixed-tau forward/backward, carried state, strict/fallback, and true fixed-shape NPUGraph are covered by the full real-NPU AsPy suite. No standalone LIF performance number is claimed.
 - **KLIF:** real-NPU qualification covers full/remainder/singleton shapes, hard/soft reset, both `detach_reset`, `decay_input`, and `scale_reset` values, carried state, input gradient, and scalar `k.grad` at `rtol=5e-5, atol=3e-5`. No KLIF speed or NPUGraph claim is made.
-- **Full AsPy NPU suite:** see the current CANN 8.5 verification evidence; older PLIF-only snapshot counts do not include KLIF.
+- **Full AsPy NPU suite:** All 150 NPU tests passed on the post-upgrade stack.
 
 - **FedSNN AlexNet-BNTT `packed_aspy`:** Ascend 910B4, CANN 8.5.0, Python 3.10.20, torch/torch-npu 2.9.0, FP32, CIFAR-10 Dirichlet α=0.3 seed-2 client-0, T=4, batch 128, LE=5. Five balanced fresh-process measurements, each after one complete-client warmup epoch and synchronized once before/after the measured client, gave medians `legacy_stepwise=5.3214 s`, `packed_eager=5.0087 s`, `packed_aspy=4.3882 s`. The AsPy route was native for all six spiking layers and all 70 measured forwards per run. Actual-model gradients passed at the accepted `rtol=5e-5, atol=3e-5`; this is tolerance equivalence, not bitwise equivalence.
 

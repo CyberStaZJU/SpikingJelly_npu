@@ -148,9 +148,67 @@ The deterministic complete-training-step proxy used the same stack, shape, warmu
 
 Earlier nondeterministic complete-training runs produced higher timings-based speedups but failed some numerical seeds. Capture-end synchronization did not fix the discrepancy; deterministic algorithms did. Those nondeterministic numbers are historical diagnostics, not the qualified training state.
 
+## AsPy IF and PLIF retest after the OS upgrade
+
+On 2026-12-06 we reran the `v0.2.0` benchmarks with the released AsPy bundle after the host OS upgrade. The retest used openEuler 22.03 LTS-SP3 (Linux `5.10.0-182.0.0.95.oe2203sp3.aarch64`), Ascend 910B4 `npu:7`, CANN 8.5.0, Python 3.10.20, PyTorch 2.9.0, and torch-npu 2.9.0.
+
+The retest reused the historical FP32 workloads described below, with IF at `[B,T,F]=[64,8,4096]` and PLIF at `[T,B,F]=[8,64,4096]`. Each path used three fresh processes, with 10 warmups and 50 timed iterations per process. The scripts synchronize after warmup and each timed iteration. The table reports the median of the three process medians.
+
+| Path | Historical latency | Post-upgrade latency | Latency reduction |
+|---|---:|---:|---:|
+| PyTorch IF | 9.241 ms | 6.876 ms | 25.6% |
+| AsPy IF, full-output native kernel | 2.685 ms | 2.427 ms | 9.6% |
+| AsPy IF, full-output native kernel + NPUGraph | 2.057 ms | 1.428 ms | 30.6% |
+| PyTorch PLIF | 15.344 ms | 9.076 ms | 40.9% |
+| AsPy PLIF, native kernel | 2.884 ms | 2.344 ms | 18.7% |
+
+PyTorch also ran faster. The median per-process speedup versus PyTorch changed from 3.40× to 2.83× for eager AsPy IF and from 5.32× to 3.88× for AsPy PLIF. AsPy IF with NPUGraph went from 4.61× to 4.80×. This comparison measures performance across the OS upgrade. Estimating the OS's contribution separately would require an A/B test with the same operator binary, drivers, firmware, and host load.
+
+All three IF graph runs captured successfully. IF output and loss matched PyTorch exactly, and the maximum absolute difference in the gain gradient was `9.31e-10`. PLIF input and `w` gradients passed at `rtol=3e-5`, `atol=3e-6`. The AsPy device test suite passed all 150 tests.
+
+### Reproduce the retest
+
+Use the `v0.2.0` checkout, activate CANN 8.5.0 and the released AsPy bundle, then run on an idle NPU. The IF wrapper hides the compact IF/LIF capabilities within the benchmark process so that the retest uses the same full-output IF route as the historical run. See the [v0.2.0 release](https://github.com/CyberStaZJU/SpikingJelly_npu/releases/tag/v0.2.0).
+
+```bash
+export ASCEND_DEVICE_ID=7
+export TASK_QUEUE_ENABLE=1
+evidence_dir="$(mktemp -d)"
+cat >"$evidence_dir/if-full-output.py" <<'PY'
+import json
+import runpy
+
+import torch
+import torch_npu
+import _spikingjelly_npu_aspy as native
+
+capabilities = json.loads(native.aspy_capabilities())
+for name in ("if_compact", "lif_compact"):
+    for symbol in capabilities["capabilities"].pop(name):
+        capabilities["symbols"].remove(symbol)
+native.aspy_capabilities = lambda: json.dumps(capabilities)
+
+from spikingjelly_npu.routing import probe_aspy_capabilities
+
+assert probe_aspy_capabilities(native).supports("if")
+assert not probe_aspy_capabilities(native).supports("if_compact")
+runpy.run_path("scripts/aspy_if_qualification.py", run_name="__main__")
+PY
+
+for run in 1 2 3
+do
+  python "$evidence_dir/if-full-output.py" \
+    --device npu:7 --mode performance --seed 20260729 --warmup 10 --iterations 50 \
+    >"$evidence_dir/if-$run.json"
+  python scripts/aspy_plif_qualification.py \
+    --device npu:7 --mode performance --seed 20260729 --warmup 10 --iterations 50 \
+    >"$evidence_dir/plif-$run.json"
+done
+```
+
 ## AsPy IF three-path evidence
 
-The current implemented IF kernel was measured on Ascend 910B4 `npu:7`, CANN 8.5.0, Python 3.10.20, torch/torch-npu 2.9.0, FP32, with fixed input shape `[B,T,F]=[64,8,4096]`. Each sample covered a complete training step: membrane reset, trainable gain, IF forward, linear readout, MSE loss, and backward. Each of three fresh processes used 10 warmups and 50 measured iterations, with `torch.npu.synchronize` after warmup and every measured iteration.
+The historical IF baseline was measured on Ascend 910B4 `npu:7`, CANN 8.5.0, Python 3.10.20, torch/torch-npu 2.9.0, FP32, with fixed input shape `[B,T,F]=[64,8,4096]`. Each sample covered membrane reset, trainable gain, IF forward, linear readout, MSE loss, and backward. Each of three fresh processes used 10 warmups and 50 measured iterations, with `torch.npu.synchronize` after warmup and every measured iteration.
 
 Median-of-run-medians results:
 
@@ -164,7 +222,7 @@ All three graph runs reported `backend="npugraph"`, `captured=true`, and `expect
 
 ## AsPy PLIF evidence
 
-The implemented PLIF kernel was measured on the same qualified stack and device with fixed shape `[T,B,F]=[8,64,4096]`, FP32. Each sample covered PLIF forward, a loss using spike output and final voltage, backward for the input, and backward to parameter `w`. Each of three fresh processes used 10 warmups and 50 measured iterations, with synchronization after warmup and every measured iteration.
+The historical PLIF baseline used the same stack and device as the IF baseline, with fixed shape `[T,B,F]=[8,64,4096]`, FP32. Each sample covered PLIF forward, a loss using spike output and final voltage, backward for the input, and backward to parameter `w`. Each of three fresh processes used 10 warmups and 50 measured iterations, with synchronization after warmup and every measured iteration.
 
 | Fresh process | PyTorch PLIF | AsPy PLIF | Speedup |
 |---:|---:|---:|---:|
